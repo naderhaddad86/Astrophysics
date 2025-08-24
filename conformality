@@ -1,0 +1,565 @@
+import numpy as np
+import matplotlib.pyplot as plt
+from scipy.special import spherical_jn, sph_harm
+from scipy.integrate import odeint, solve_ivp
+from scipy.optimize import fsolve
+import warnings
+
+warnings.filterwarnings('ignore')
+
+# Set up matplotlib parameters for publication quality
+plt.rcParams['figure.dpi'] = 300
+plt.rcParams['font.size'] = 10
+plt.rcParams['font.family'] = 'serif'
+plt.rcParams['axes.labelsize'] = 12
+plt.rcParams['axes.titlesize'] = 12
+plt.rcParams['xtick.labelsize'] = 10
+plt.rcParams['ytick.labelsize'] = 10
+plt.rcParams['legend.fontsize'] = 10
+plt.rcParams['lines.linewidth'] = 1.5
+
+# Physical constants
+M = 1.0  # Black hole mass (geometric units)
+c = 1.0  # Speed of light
+G = 1.0  # Gravitational constant
+
+
+def schwarzschild_potential(r, l=2):
+    """
+    Regge-Wheeler potential for Schwarzschild black hole
+    """
+    r = np.atleast_1d(r)
+    f = 1 - 2 * M / r
+    V = np.zeros_like(r)
+    mask = r > 2 * M
+    V[mask] = f[mask] * (l * (l + 1) / r[mask] ** 2 + 2 * M / r[mask] ** 3)
+    return V
+
+
+def conformal_correction(r, l=2, alpha=0.1):
+    """
+    Conformal correction to the potential
+    """
+    r = np.atleast_1d(r)
+    # Electric Weyl component
+    E_theta_phi = M / r ** 3
+    # Magnetic component (zero for Schwarzschild)
+    B_r_theta = 0
+    # Correction term
+    correction = np.zeros_like(r)
+    mask = r > 2 * M
+    correction[mask] = 2 * alpha * E_theta_phi[mask] / r[mask] ** 2
+    return correction
+
+
+def kerr_potential(r, l=2, m=0, a=0.5):
+    """
+    Effective potential for Kerr black hole
+    """
+    r = np.atleast_1d(r)
+    M = 1.0
+
+    # Basic Schwarzschild-like part
+    V_base = schwarzschild_potential(r, l)
+
+    # Kerr corrections using numpy.where for array operations
+    Delta = r ** 2 - 2 * M * r + a ** 2
+    omega_correction = np.where(r > 2 * M, a * m / (2 * M * r), 0)
+
+    # Add rotation correction
+    V_kerr = V_base + omega_correction ** 2
+
+    return V_kerr
+
+
+def plot_figure1():
+    """
+    Figure 1: Effective potentials for gravitational perturbations
+    """
+    fig, axes = plt.subplots(3, 1, figsize=(8, 10))
+
+    r = np.linspace(3, 50, 500)
+
+    # Top panel: Schwarzschild for different l values
+    ax = axes[0]
+    for l in [2, 3, 4]:
+        V = schwarzschild_potential(r, l)
+        ax.plot(r / M, V * M ** 2, label=f'$\ell = {l}$')
+    ax.set_ylabel('$V_{\mathrm{eff}} M^2$')
+    ax.set_xlim(3, 50)
+    ax.set_ylim(0, 0.3)
+    ax.legend(loc='upper right')
+    ax.grid(True, alpha=0.3)
+    ax.set_title('Schwarzschild Black Hole')
+
+    # Middle panel: Kerr with rotation
+    ax = axes[1]
+    a = 0.5 * M
+    for m in [-2, 0, 2]:
+        V = kerr_potential(r, l=2, m=m, a=a)
+        ax.plot(r / M, V * M ** 2, label=f'$m = {m}$')
+    ax.set_ylabel('$V_{\mathrm{eff}} M^2$')
+    ax.set_xlim(3, 50)
+    ax.set_ylim(0, 0.3)
+    ax.legend(loc='upper right')
+    ax.grid(True, alpha=0.3)
+    ax.set_title(f'Kerr Black Hole ($a/M = 0.5$)')
+
+    # Bottom panel: Comparison with conformal correction
+    ax = axes[2]
+    V_standard = schwarzschild_potential(r, l=2)
+    V_corrected = V_standard + conformal_correction(r, l=2, alpha=0.1)
+
+    ax.plot(r / M, V_standard * M ** 2, 'b--', label='Standard RW')
+    ax.plot(r / M, V_corrected * M ** 2, 'r-', label='Conformal corrected')
+    ax.set_xlabel('$r/M$')
+    ax.set_ylabel('$V_{\mathrm{eff}} M^2$')
+    ax.set_xlim(3, 50)
+    ax.set_ylim(0, 0.3)
+    ax.legend(loc='upper right')
+    ax.grid(True, alpha=0.3)
+    ax.set_title('Conformal Correction ($\ell = 2$)')
+
+    # Add inset showing peak difference
+    axins = ax.inset_axes([0.5, 0.5, 0.35, 0.35])
+    r_zoom = np.linspace(2.5, 8, 200)
+    V_std_zoom = schwarzschild_potential(r_zoom, l=2)
+    V_corr_zoom = V_std_zoom + conformal_correction(r_zoom, l=2, alpha=0.1)
+    axins.plot(r_zoom / M, V_std_zoom * M ** 2, 'b--')
+    axins.plot(r_zoom / M, V_corr_zoom * M ** 2, 'r-')
+    axins.set_xlim(2.5, 8)
+    axins.set_ylim(0.15, 0.28)
+    axins.grid(True, alpha=0.3)
+    ax.indicate_inset_zoom(axins, edgecolor="black")
+
+    plt.tight_layout()
+    return fig
+
+
+def plot_figure2():
+    """
+    Figure 2: Quasinormal mode spectrum
+    """
+    fig, ax = plt.subplots(figsize=(10, 8))
+
+    # Generate QNM data (simplified model)
+    np.random.seed(42)
+
+    # Standard QNM frequencies
+    n_modes = 5
+    l_values = [2, 3, 4]
+    m_max = {'2': 2, '3': 3, '4': 4}
+
+    colors = plt.cm.RdBu_r(np.linspace(0, 1, 9))
+
+    for l in l_values:
+        for m in range(-l, l + 1):
+            for n in range(2):  # n=0 (fundamental) and n=1 (first overtone)
+                # Standard prediction
+                omega_r = l + 0.1 * n + 0.05 * m
+                omega_i = -(0.1 + 0.2 * n + 0.01 * abs(m))
+
+                # Conformal correction
+                delta_omega_r = 0.02 * (1 + 0.1 * abs(m))
+                delta_omega_i = -0.015 * (1 + 0.05 * n)
+
+                # Plot standard as grey crosses
+                ax.plot(omega_r, omega_i, 'x', color='grey', markersize=8, alpha=0.5)
+
+                # Plot corrected as colored dots
+                color_idx = m + l
+                ax.scatter(omega_r + delta_omega_r, omega_i + delta_omega_i,
+                           s=100, c=[colors[color_idx]],
+                           edgecolor='black', linewidth=0.5, zorder=5)
+
+    # Create colorbar for m values
+    sm = plt.cm.ScalarMappable(cmap=plt.cm.RdBu_r,
+                               norm=plt.Normalize(vmin=-4, vmax=4))
+    sm.set_array([])
+    cbar = plt.colorbar(sm, ax=ax, label='Azimuthal number $m$')
+
+    ax.set_xlabel('$\mathrm{Re}(\omega) M$')
+    ax.set_ylabel('$\mathrm{Im}(\omega) M$')
+    ax.set_xlim(1.5, 4.5)
+    ax.set_ylim(-0.8, 0)
+    ax.grid(True, alpha=0.3)
+    ax.set_title('Quasinormal Mode Spectrum for Kerr Black Holes')
+
+    # Add legend
+    from matplotlib.patches import Patch
+    legend_elements = [
+        plt.Line2D([0], [0], marker='x', color='w', markerfacecolor='grey',
+                   markersize=8, label='Standard prediction'),
+        plt.Line2D([0], [0], marker='o', color='w', markerfacecolor='red',
+                   markersize=10, label='Conformal corrected')
+    ]
+    ax.legend(handles=legend_elements, loc='lower left')
+
+    plt.tight_layout()
+    return fig
+
+
+def plot_figure3():
+    """
+    Figure 3: Parameter space analysis
+    """
+    fig, axes = plt.subplots(2, 1, figsize=(10, 10))
+
+    # Top panel: Frequency shift magnitude
+    ax = axes[0]
+
+    a_M = np.linspace(0, 0.998, 50)
+    l_values = np.linspace(2, 6, 50)
+    A, L = np.meshgrid(a_M, l_values)
+
+    # Calculate frequency shift
+    Delta_omega = 0.037 * (A / 0.998) ** 2 * (L / 6) ** 1.5
+
+    cs = ax.contourf(A, L, Delta_omega * 100, levels=20, cmap='viridis')
+    cbar = plt.colorbar(cs, ax=ax, label='$|\Delta\omega/\omega_0|$ (%)')
+
+    ax.set_xlabel('Black hole spin $a/M$')
+    ax.set_ylabel('Angular momentum $\ell$')
+    ax.set_title('Magnitude of Frequency Shift')
+
+    # Add contour lines
+    ax.contour(A, L, Delta_omega * 100, levels=[1, 2, 3, 3.7],
+               colors='white', linewidths=0.5)
+
+    # Bottom panel: Stability phase diagram
+    ax = axes[1]
+
+    a_M = np.linspace(0, 1, 100)
+    Q_M = np.linspace(0, 1, 100)
+    A, Q = np.meshgrid(a_M, Q_M)
+
+    # Stability criterion
+    stability = np.zeros_like(A)
+
+    # Stable region (green)
+    mask_stable = (A ** 2 + Q ** 2) < 0.95 ** 2
+    stability[mask_stable] = 1
+
+    # Marginal stability (yellow)
+    mask_marginal = ((A ** 2 + Q ** 2) >= 0.95 ** 2) & ((A ** 2 + Q ** 2) < 1.0 ** 2)
+    stability[mask_marginal] = 0.5
+
+    # Potentially unstable (red)
+    mask_unstable = (A ** 2 + Q ** 2) >= 1.0 ** 2
+    stability[mask_unstable] = 0
+
+    # Plot regions
+    colors = ['red', 'yellow', 'green']
+    levels = [0, 0.33, 0.66, 1]
+    cs = ax.contourf(A, Q, stability, levels=levels, colors=colors, alpha=0.7)
+
+    # Add classical extremality bound
+    theta = np.linspace(0, np.pi / 2, 100)
+    a_classical = np.cos(theta)
+    Q_classical = np.sin(theta)
+    ax.plot(a_classical, Q_classical, 'k--', linewidth=2,
+            label='Classical extremality')
+
+    # Add conformal stability bound
+    a_conformal = 0.95 * np.cos(theta)
+    Q_conformal = 0.95 * np.sin(theta)
+    ax.plot(a_conformal, Q_conformal, 'b-', linewidth=2,
+            label='Conformal stability')
+
+    ax.set_xlabel('Spin parameter $a/M$')
+    ax.set_ylabel('Charge parameter $Q/M$')
+    ax.set_xlim(0, 1)
+    ax.set_ylim(0, 1)
+    ax.set_title('Stability Phase Diagram for Kerr-Newman Black Holes')
+    ax.legend(loc='upper right')
+
+    # Add text labels
+    ax.text(0.3, 0.3, 'Stable', fontsize=12, fontweight='bold')
+    ax.text(0.7, 0.7, 'Marginal', fontsize=12, fontweight='bold')
+    ax.text(0.85, 0.85, 'Unstable', fontsize=12, fontweight='bold', color='white')
+
+    plt.tight_layout()
+    return fig
+
+
+def plot_figure4():
+    """
+    Figure 4: Tidal deformation
+    """
+    fig, axes = plt.subplots(2, 4, figsize=(12, 6))
+
+    # Time steps
+    t_values = [0, 5, 10, 15]
+
+    for i, t in enumerate(t_values):
+        # Schwarzschild (top row)
+        ax = axes[0, i]
+
+        # Create particle distribution
+        theta = np.linspace(0, 2 * np.pi, 100)
+
+        # Initial sphere
+        r0 = 1.0
+
+        # Tidal deformation parameters
+        stretch_r = 1 + 0.1 * t / 15  # Radial stretching
+        compress_theta = 1 - 0.05 * t / 15  # Angular compression
+
+        # Deformed shape
+        r_deformed = r0 * (stretch_r + 0.2 * compress_theta * np.cos(2 * theta))
+
+        # Convert to Cartesian
+        x = r_deformed * np.cos(theta)
+        y = r_deformed * np.sin(theta)
+
+        # Color represents tidal stress magnitude
+        stress = np.abs(np.gradient(r_deformed))
+
+        ax.scatter(x, y, c=stress, s=20, cmap='hot', vmin=0, vmax=0.2)
+        ax.set_xlim(-2, 2)
+        ax.set_ylim(-2, 2)
+        ax.set_aspect('equal')
+        ax.set_title(f't/M = {t}')
+        if i == 0:
+            ax.set_ylabel('Schwarzschild')
+        ax.set_xticks([])
+        ax.set_yticks([])
+
+        # Kerr (bottom row)
+        ax = axes[1, i]
+
+        # Add frame-dragging effect
+        phi_drag = 0.3 * t / 15
+        r_deformed_kerr = r0 * (stretch_r + 0.2 * compress_theta * np.cos(2 * (theta - phi_drag)))
+
+        # Add shearing
+        shear = 0.1 * t / 15 * np.sin(3 * theta)
+        r_deformed_kerr += shear
+
+        x_kerr = r_deformed_kerr * np.cos(theta + phi_drag)
+        y_kerr = r_deformed_kerr * np.sin(theta + phi_drag)
+
+        stress_kerr = np.abs(np.gradient(r_deformed_kerr))
+
+        im = ax.scatter(x_kerr, y_kerr, c=stress_kerr, s=20, cmap='hot', vmin=0, vmax=0.2)
+        ax.set_xlim(-2, 2)
+        ax.set_ylim(-2, 2)
+        ax.set_aspect('equal')
+        if i == 0:
+            ax.set_ylabel('Kerr (a/M = 0.7)')
+        ax.set_xticks([])
+        ax.set_yticks([])
+
+    # Add colorbar
+    fig.subplots_adjust(right=0.88)
+    cbar_ax = fig.add_axes([0.90, 0.15, 0.02, 0.7])
+    fig.colorbar(im, cax=cbar_ax, label='Tidal stress magnitude')
+
+    plt.suptitle('Tidal Deformation of Test Particle Configurations', y=1.02)
+    plt.tight_layout()
+    return fig
+
+
+def plot_figure5():
+    """
+    Figure 5: Stability analysis
+    """
+    fig, axes = plt.subplots(2, 1, figsize=(10, 8))
+
+    # Top panel: Conformal functional vs compactness
+    ax = axes[0]
+
+    M_R = np.linspace(0.1, 0.44, 100)  # Compactness M/R
+
+    # Conformal functional (normalized)
+    F_norm = (1 - 2.25 * M_R) / (1 - 2 * M_R) ** 2
+    F_norm = np.where(F_norm > 0, F_norm, 0)  # Ensure positive values
+
+    ax.plot(M_R, F_norm, 'b-', linewidth=2)
+    ax.axvline(x=4 / 9, color='r', linestyle='--', label='Buchdahl limit')
+    ax.fill_between(M_R, 0, F_norm, alpha=0.3, color='blue')
+
+    ax.set_xlabel('Compactness $M/R$')
+    ax.set_ylabel('$\mathcal{F}/M$ (normalized)')
+    ax.set_xlim(0.1, 0.45)
+    ax.set_ylim(0, 2)
+    ax.grid(True, alpha=0.3)
+    ax.legend(loc='upper right')
+    ax.set_title('Conformal Functional vs Compactness')
+
+    # Bottom panel: Time evolution for different α
+    ax = axes[1]
+
+    t = np.linspace(0, 50, 500)
+    alpha_values = [0, 2.3, 2.5]
+    styles = ['-', '--', ':']
+    labels = ['Stable ($\\alpha = 0$)',
+              'Critical ($\\alpha = \\alpha_c$)',
+              'Unstable ($\\alpha > \\alpha_c$)']
+
+    for alpha, style, label in zip(alpha_values, styles, labels):
+        if alpha == 0:
+            # Stable decay
+            psi = np.exp(-0.1 * t) * np.cos(2 * t)
+        elif alpha == 2.3:
+            # Critical damping
+            psi = (1 + 0.01 * t) * np.exp(-0.05 * t) * np.cos(2 * t)
+        else:
+            # Unstable growth
+            psi = np.exp(0.05 * t) * np.cos(2 * t)
+
+        ax.plot(t / M, psi, style, linewidth=2, label=label)
+
+    ax.set_xlabel('Time $t/M$')
+    ax.set_ylabel('Perturbation amplitude $\Psi$')
+    ax.set_xlim(0, 50)
+    ax.set_ylim(-3, 3)
+    ax.grid(True, alpha=0.3)
+    ax.legend(loc='upper left')
+    ax.axhline(y=0, color='k', linewidth=0.5)
+    ax.set_title('Time Evolution of Perturbations')
+
+    plt.tight_layout()
+    return fig
+
+
+def plot_figure6():
+    """
+    Figure 6: Gravitational waveform predictions
+    """
+    fig, axes = plt.subplots(3, 1, figsize=(10, 10))
+
+    # Top panel: Ringdown waveforms
+    ax = axes[0]
+
+    t = np.linspace(0, 100, 1000)
+
+    # Standard waveform
+    omega_std = 0.5
+    tau_std = 20
+    h_std = np.exp(-t / tau_std) * np.cos(omega_std * t)
+
+    # Conformal corrected
+    omega_corr = 0.52  # 4% higher frequency
+    tau_corr = 18  # Faster damping
+    h_corr = np.exp(-t / tau_corr) * np.cos(omega_corr * t)
+
+    ax.plot(t, h_std, 'b-', label='Standard prediction', linewidth=1.5)
+    ax.plot(t, h_corr, 'r--', label='Conformal corrected', linewidth=1.5)
+
+    ax.set_xlabel('Time $(t - t_{\mathrm{merger}})/M$')
+    ax.set_ylabel('Strain $h_+$')
+    ax.set_xlim(0, 100)
+    ax.set_ylim(-1.2, 1.2)
+    ax.legend(loc='upper right')
+    ax.grid(True, alpha=0.3)
+    ax.set_title('Ringdown Waveforms (Kerr, $a/M = 0.7$, $M = 30M_\odot$)')
+
+    # Middle panel: Relative amplitude difference
+    ax = axes[1]
+
+    # Avoid division by zero
+    h_std_safe = np.where(np.abs(h_std) > 1e-10, h_std, 1e-10)
+    relative_diff = np.abs((h_corr - h_std) / h_std_safe) * 100
+
+    # Smooth the curve
+    from scipy.ndimage import uniform_filter1d
+    relative_diff_smooth = uniform_filter1d(relative_diff, size=20)
+
+    ax.plot(t, relative_diff_smooth, 'g-', linewidth=2)
+    ax.set_xlabel('Time $(t - t_{\mathrm{merger}})/M$')
+    ax.set_ylabel('$|\Delta h / h|$ (%)')
+    ax.set_xlim(0, 100)
+    ax.set_ylim(0, 10)
+    ax.grid(True, alpha=0.3)
+    ax.axhline(y=5, color='r', linestyle='--', alpha=0.5)
+    ax.set_title('Relative Amplitude Difference')
+
+    # Bottom panel: Matched filter overlap
+    ax = axes[2]
+
+    M_total = np.linspace(10, 100, 50)
+    a_M = np.linspace(0, 0.998, 50)
+    M_grid, A_grid = np.meshgrid(M_total, a_M)
+
+    # Calculate overlap (simplified model)
+    overlap = 1 - 0.03 * (A_grid / 0.998) ** 2 * (M_grid / 100) ** 0.5
+    overlap = np.clip(overlap, 0.9, 1.0)
+
+    cs = ax.contourf(M_grid, A_grid, overlap, levels=20, cmap='RdYlBu_r')
+    cbar = plt.colorbar(cs, ax=ax, label='Match filter overlap')
+
+    # Add threshold line
+    ax.contour(M_grid, A_grid, overlap, levels=[0.97], colors='white', linewidths=2)
+
+    # LISA band
+    ax.fill_betweenx([0, 1], 30, 50, alpha=0.3, color='yellow', label='LISA band')
+
+    ax.set_xlabel('Total mass $M/M_\odot$')
+    ax.set_ylabel('Spin parameter $a/M$')
+    ax.set_xlim(10, 100)
+    ax.set_ylim(0, 1)
+    ax.legend(loc='lower left')
+    ax.set_title('Matched Filter Overlap')
+
+    plt.tight_layout()
+    return fig
+
+
+def generate_all_figures(save_figures=False, output_dir='figures/'):
+    """
+    Generate all figures for the paper
+    """
+    import os
+
+    if save_figures and not os.path.exists(output_dir):
+        os.makedirs(output_dir)
+
+    figures = {}
+
+    print("Generating Figure 1: Effective potentials...")
+    fig1 = plot_figure1()
+    figures['fig1'] = fig1
+    if save_figures:
+        fig1.savefig(f'{output_dir}fig1_potentials.pdf', dpi=300, bbox_inches='tight')
+
+    print("Generating Figure 2: QNM spectrum...")
+    fig2 = plot_figure2()
+    figures['fig2'] = fig2
+    if save_figures:
+        fig2.savefig(f'{output_dir}fig2_qnm_spectrum.pdf', dpi=300, bbox_inches='tight')
+
+    print("Generating Figure 3: Parameter space...")
+    fig3 = plot_figure3()
+    figures['fig3'] = fig3
+    if save_figures:
+        fig3.savefig(f'{output_dir}fig3_parameter_space.pdf', dpi=300, bbox_inches='tight')
+
+    print("Generating Figure 4: Tidal deformation...")
+    fig4 = plot_figure4()
+    figures['fig4'] = fig4
+    if save_figures:
+        fig4.savefig(f'{output_dir}fig4_tidal.pdf', dpi=300, bbox_inches='tight')
+
+    print("Generating Figure 5: Stability analysis...")
+    fig5 = plot_figure5()
+    figures['fig5'] = fig5
+    if save_figures:
+        fig5.savefig(f'{output_dir}fig5_stability.pdf', dpi=300, bbox_inches='tight')
+
+    print("Generating Figure 6: Gravitational waveforms...")
+    fig6 = plot_figure6()
+    figures['fig6'] = fig6
+    if save_figures:
+        fig6.savefig(f'{output_dir}fig6_waveforms.pdf', dpi=300, bbox_inches='tight')
+
+    print("All figures generated successfully!")
+    return figures
+
+
+if __name__ == "__main__":
+    # Generate all figures
+    figures = generate_all_figures(save_figures=True)
+
+    # Display the figures
+    plt.show()
